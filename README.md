@@ -49,3 +49,10 @@ cd PORTFOLIO
 # If React (optional):
 npm install
 npm start
+
+---
+
+## License
+
+© 2025-2026 Dondapati Manoj Krishna. **All rights reserved.** This is a personal portfolio:
+please don't copy, re-host or re-brand it. See [LICENSE](LICENSE).

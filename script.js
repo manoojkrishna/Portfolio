@@ -146,6 +146,33 @@ const sfx = (() => {
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
+
+/* ---------------- COPY DETECTION ----------------
+   If this site is served from anywhere other than its real home, show a banner
+   pointing visitors to the original. Add a custom domain to OWN_HOSTS when you get one. */
+const ORIGINAL_URL = "https://manoojkrishna.netlify.app/";
+const OWN_HOSTS = ["manoojkrishna.netlify.app"];
+(function cloneGuard() {
+  const h = location.hostname.toLowerCase();
+  const own = h === "" || h === "localhost" || h === "127.0.0.1" || h === "[::1]" ||
+    OWN_HOSTS.some(d => h === d || h === "www." + d || h.endsWith("--" + d));   // includes Netlify deploy previews
+  if (own) return;
+  document.title = "[COPY] " + document.title;
+  console.warn("This is an unauthorised copy of Dondapati Manoj Krishna's portfolio. Original: " + ORIGINAL_URL);
+  const show = () => {
+    const bar = document.createElement("div");
+    bar.className = "clone-bar";
+    bar.setAttribute("role", "alert");
+    const msg = document.createElement("span");
+    msg.textContent = "⚠ This is a copy of Manoj Krishna's portfolio. ";
+    const a = document.createElement("a");
+    a.href = ORIGINAL_URL; a.textContent = "Visit the original →"; a.rel = "noopener";
+    bar.append(msg, a);
+    document.body.prepend(bar);
+  };
+  document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", show) : show();
+})();
+
 /* ---------------- WAKE-UP SOUND (plays with the loading screen) ----------------
    Tries to play straight away. Browsers often block sound until the visitor has
    interacted, so in that case the boot screen shows "press any key / tap to wake
@@ -983,7 +1010,9 @@ function cli() {
     if (!line) return;
     history.push(line); hIdx = history.length;
     const [cmd, ...rest] = line.split(/\s+/);
-    const fn = C[cmd.toLowerCase()];
+    const key = cmd.toLowerCase();
+    // only our own commands (never built-ins like "__proto__" or "constructor")
+    const fn = Object.prototype.hasOwnProperty.call(C, key) ? C[key] : null;
     fn ? fn(rest.join(" ")) : print(`command not found: ${esc(cmd)} — type <span class="c-accent">help</span>`);
   }
   function open() {
