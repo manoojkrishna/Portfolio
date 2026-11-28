@@ -146,6 +146,70 @@ const sfx = (() => {
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
+/* ---------------- WAKE-UP SOUND (plays with the loading screen) ----------------
+   Tries to play straight away. Browsers often block sound until the visitor has
+   interacted, so in that case the boot screen shows "press any key / tap to wake
+   up" and starts the sound (and the synced animation) on that tap.
+   The nav's mute button turns it off too. */
+function wakeSound() {
+  const res = { audio: null, started: Promise.resolve(false) };
+  if (!sfx.enabled()) return res;
+  const a = new Audio("assets/wakeup.mp3");
+  a.preload = "auto"; a.volume = .7;
+  res.audio = a;
+  const p = a.play();
+  res.started = p && p.then ? p.then(() => true, () => false) : Promise.resolve(true);
+  return res;
+}
+
+/* ---------------- BOOT: live sound-wave line ----------------
+   Draws an oscilloscope-style line whose height follows the loudness of
+   assets/wakeup.mp3 (sampled every 25 ms below), keyed to the audio clock. */
+const WAKE_ENV = [0,0,28,5,3,1,1,1,0,0,0,8,64,7,5,3,2,2,2,1,1,1,1,1,0,0,3,28,21,18,18,19,18,17,17,18,18,17,18,17,17,19,20,20,18,18,24,21,21,18,21,21,20,18,19,20,19,18,19,21,19,18,17,18,20,19,21,23,23,22,21,22,20,18,18,19,19,17,18,19,17,17,16,17,15,15,16,18,18,18,18,17,18,18,18,19,19,19,19,18,19,17,19,21,18,18,22,23,22,21,22,21,20,17,19,20,24,26,34,37,50,41,15,22,16,11,30,46,62,63,79,99,19,11,8,10,9,42,48,55,54,55,43,28,35,30,16,13,14,13,24,24,27,28,25,14,10,16,7,6,5,4,4,3,3,3,4,5,14,11,7,0,0,0,0];
+function bootWave(cv) {
+  const ctx = cv.getContext("2d");
+  let audio = null, running = true, flashT = 0, t = 0;
+  function size() {
+    const dpr = Math.min(devicePixelRatio || 1, 2), r = cv.getBoundingClientRect();
+    cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  size(); addEventListener("resize", size);
+  const level = () => {
+    if (!audio) return 0;
+    const i = Math.floor(audio.currentTime / .025);
+    return (WAKE_ENV[i] || 0) / 99;
+  };
+  (function draw() {
+    if (!running) return;
+    t += .016;
+    const W = cv.clientWidth, H = cv.clientHeight, mid = H / 2;
+    const a = Math.min(1, level() * 1.6), amp = 4 + a * H * .42;
+    ctx.clearRect(0, 0, W, H);
+    // faint centre line
+    ctx.strokeStyle = "rgba(57,255,122,.12)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(W, mid); ctx.stroke();
+    // the wave: a few mixed sines, tapered at both ends
+    const glow = flashT > 0 ? 1 : .55 + a * .45;
+    ctx.strokeStyle = `rgba(57,255,122,${glow})`; ctx.lineWidth = 1.6 + a * 1.4;
+    ctx.shadowColor = "rgba(57,255,122,.8)"; ctx.shadowBlur = 8 + a * 18 + flashT * 30;
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 3) {
+      const u = x / W, taper = Math.sin(u * Math.PI);
+      const y = mid + taper * amp * (
+        Math.sin(u * 22 + t * 9) * .55 + Math.sin(u * 57 - t * 14) * .3 * a + Math.sin(u * 9 + t * 3) * .25);
+      x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke(); ctx.shadowBlur = 0;
+    flashT = Math.max(0, flashT - .03);
+    requestAnimationFrame(draw);
+  })();
+  return {
+    follow(a) { audio = a; cv.classList.add("is-live"); },
+    flash() { flashT = 1; },
+    stop() { running = false; removeEventListener("resize", size); },
+  };
+}
+
 /* ---------------- BOOT SEQUENCE ---------------- */
 function boot() {
   const el = $("#boot"), log = $("#boot-log");
@@ -154,6 +218,10 @@ function boot() {
   if (seen || prefersReduced) { el.remove(); return Promise.resolve(); }
 
   document.body.classList.add("is-booting");
+  const wake = wakeSound();
+  // old-monitor look + a live sound-wave line
+  el.insertAdjacentHTML("afterbegin", '<div class="boot__crt" aria-hidden="true"></div><canvas class="boot__wave" aria-hidden="true"></canvas>');
+  const wave = bootWave($(".boot__wave", el));
   const lines = [
     ['<span class="c-muted">$</span> python train.py --model manoj-krishna --curiosity max', 260],
     ['<span class="c-muted">Loading dataset</span> education/latrobe v2025 ...', 220],
@@ -173,23 +241,93 @@ function boot() {
     try { sessionStorage.setItem("booted", "1"); } catch (e) {}
     el.classList.add("is-done");
     document.body.classList.remove("is-booting");
+    if (typeof wave !== "undefined") wave.stop();
+    // the big finish: the neuron sphere bursts and re-forms, the name sweeps in
+    window.dispatchEvent(new Event("field:burst"));
+    document.body.classList.add("is-woken");
+    setTimeout(() => document.body.classList.remove("is-woken"), 2200);
     setTimeout(() => el.remove(), 700);
     resolveBoot();
   };
   let resolveBoot;
   const p = new Promise(r => (resolveBoot = r));
-  $("#boot-skip").addEventListener("click", finish);
-  el.addEventListener("click", finish);
-  window.addEventListener("keydown", function k() { finish(); window.removeEventListener("keydown", k); });
+  let gated = false, gateStart = 0;
+  const skipBtn = $("#boot-skip");
+  skipBtn.addEventListener("click", e => { e.stopPropagation(); finish(); });
+  const onInput = e => {
+    if (cancelled) return;
+    if (gated) return startFromGate();
+    if (performance.now() - gateStart < 900) return;   // the same tap/Enter that woke it up
+    finish();
+  };
+  el.addEventListener("click", onInput);
+  window.addEventListener("keydown", function k(e) {
+    if (cancelled) return window.removeEventListener("keydown", k);
+    onInput(e);
+  });
 
-  (async () => {
+  // the normal, quick timeline (used when the sound can't play)
+  async function plain() {
     for (const [html, wait] of lines) {
       if (cancelled) return;
       log.innerHTML += html + "\n";
       await new Promise(r => setTimeout(r, wait));
     }
     setTimeout(finish, 250);
-  })();
+  }
+  // the timeline matched to assets/wakeup.mp3:
+  //   0.05–0.3 s power-switch clicks · 0.65–2.85 s warm-up hum · 3.27 s big hit · 3.45 s second hit · ends ≈3.9 s
+  function synced(audio) {
+    wave.follow(audio);
+    const cues = [[.28, () => el.classList.add("is-power")]];
+    const body = lines.slice(0, -1).filter(([h]) => h);
+    body.forEach(([html], i) => cues.push([.7 + i * (2.85 - .7) / (body.length - 1), () => { log.innerHTML += html + "\n"; }]));
+    cues.push([2.95, () => el.classList.add("is-charge")]);
+    cues.push([3.24, () => {
+      log.innerHTML += "\n" + '<span class="boot__done">' + lines[lines.length - 1][0] + "</span>\n";
+      el.classList.add("is-hit");
+      wave.flash();
+    }]);
+    cues.push([3.45, finish]);
+    let next = 0;
+    const t0 = performance.now();
+    (function tick() {
+      if (cancelled) return;
+      // follow the audio clock; fall back to wall time if the audio stalls
+      const t = Math.max(audio.currentTime, audio.paused ? (performance.now() - t0) / 1000 : 0);
+      while (next < cues.length && t >= cues[next][0]) cues[next++][1]();
+      if (next < cues.length) requestAnimationFrame(tick);
+    })();
+  }
+  // sound blocked: pause on a "tap to wake up" prompt; that tap is allowed to start the sound
+  let gateEl = null;
+  function showGate() {
+    gated = true;
+    gateEl = document.createElement("button");
+    gateEl.type = "button";
+    gateEl.className = "boot__gate";
+    gateEl.innerHTML = '<span class="boot__gate-key"><i class="fa-solid fa-power-off"></i></span><b>press to power on</b><small>🔊 sound on · or press any key</small>';
+    el.appendChild(gateEl);
+    skipBtn.textContent = "skip (no sound)";
+  }
+  function startFromGate() {
+    gated = false; gateStart = performance.now();
+    if (gateEl) { gateEl.classList.add("is-pressed"); setTimeout(() => gateEl && gateEl.classList.add("is-out"), 220); setTimeout(() => gateEl && gateEl.remove(), 600); }
+    skipBtn.textContent = "skip ↵";
+    const a = wake.audio;
+    try { a.currentTime = 0; } catch (e) {}
+    const pr = a.play();
+    synced(a);
+    if (pr && pr.catch) pr.catch(() => {});   // if it still fails, the timeline runs on wall-clock time
+  }
+  // wait a moment to learn whether the browser let the sound play
+  Promise.race([wake.started, new Promise(r => setTimeout(() => r(false), 450))])
+    .then(ok => {
+      if (cancelled) return;
+      if (ok && wake.audio) synced(wake.audio);
+      else if (wake.audio) { try { wake.audio.pause(); } catch (e) {} showGate(); }
+      else plain();
+    });
   return p;
 }
 
@@ -318,6 +456,12 @@ function field() {
     mouse.nx = e.clientX / w * 2 - 1; mouse.ny = e.clientY / h * 2 - 1;
   });
   document.addEventListener("pointerleave", () => { mouse.x = mouse.y = -9999; });
+  // end of the loading screen: blow the sphere apart, then let it re-gather
+  window.addEventListener("field:burst", () => {
+    if (prefersReduced) return;
+    impulse(w / 2, h / 2, Math.max(w, h) * 1.2, 46);
+    for (let i = 0; i < N * 3; i++) pos[i] += rnd(.5);
+  });
   window.addEventListener("pointerdown", e => {
     if (e.target.closest("a, button, input, .cli, .cert, .node, .lightbox")) return;
     impulse(e.clientX, e.clientY, 300, 22);
