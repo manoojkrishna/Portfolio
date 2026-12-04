@@ -952,3 +952,6 @@ body.is-woken .hero__prompt, body.is-woken .hero__role, body.is-woken .hero__tag
   background: #ffd21f; color: #000; font: 600 .85rem/1.4 var(--sans);
 }
 .clone-bar a { color: #000; text-decoration: underline; font-weight: 700; }
+
+/* glass shards when the loading screen breaks */
+.glass-shatter { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 10000; pointer-events: none; }

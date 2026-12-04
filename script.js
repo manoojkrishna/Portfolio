@@ -237,6 +237,196 @@ function bootWave(cv) {
   };
 }
 
+/* Delaunay triangulation (Bowyer–Watson) — used to cut natural-looking glass shards */
+function delaunay(points) {
+  const big = 1e5;
+  const st = [[-big, -big], [big * 2, -big], [-big, big * 2]];
+  let tris = [[st[0], st[1], st[2]]];
+  const circ = t => {
+    const [a, b, c] = t, d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    const a2 = a[0] * a[0] + a[1] * a[1], b2 = b[0] * b[0] + b[1] * b[1], c2 = c[0] * c[0] + c[1] * c[1];
+    const ux = (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d;
+    const uy = (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d;
+    return [ux, uy, (a[0] - ux) ** 2 + (a[1] - uy) ** 2];
+  };
+  tris = tris.map(t => (t.c = circ(t), t));
+  for (const p of points) {
+    const bad = tris.filter(t => (p[0] - t.c[0]) ** 2 + (p[1] - t.c[1]) ** 2 < t.c[2]);
+    const edges = [];
+    bad.forEach(t => [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]].forEach(e => {
+      const i = edges.findIndex(f => (f[0] === e[0] && f[1] === e[1]) || (f[0] === e[1] && f[1] === e[0]));
+      i >= 0 ? edges.splice(i, 1) : edges.push(e);
+    }));
+    tris = tris.filter(t => !bad.includes(t));
+    edges.forEach(e => { const t = [e[0], e[1], p]; t.c = circ(t); tris.push(t); });
+  }
+  return tris.filter(t => !t.some(v => st.includes(v))).map(t => [t[0], t[1], t[2]]);
+}
+
+/* ---------------- GLASS SHATTER ----------------
+   Takes a picture of the loading screen (black glass + its text) and breaks it
+   into pieces that fall away under gravity, centre first. No crack lines or flash.
+   Calls done() once the screen behind is uncovered. */
+function glassShatter(screenEl, ix, iy, done = () => {}) {
+  const W = innerWidth, H = innerHeight, dpr = Math.min(devicePixelRatio || 1, 1.5);
+  // 1. snapshot: black glass with the boot text drawn where it was
+  const snap = document.createElement("canvas");
+  snap.width = W * dpr; snap.height = H * dpr;
+  const sc = snap.getContext("2d"); sc.scale(dpr, dpr);
+  sc.fillStyle = "#000"; sc.fillRect(0, 0, W, H);
+  const log = $("#boot-log", screenEl);
+  if (log) {
+    const cs = getComputedStyle(log), r = log.getBoundingClientRect();
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.9;
+    sc.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    sc.textBaseline = "top";
+    log.innerText.split("\n").forEach((line, i) => {
+      sc.fillStyle = /Training complete/.test(line) ? "#39ff7a" : "rgba(255,255,255,.88)";
+      sc.fillText(line, r.left, r.top + i * lh + (lh - parseFloat(cs.fontSize)) / 2);
+    });
+  }
+  // 2. cut the glass into irregular shards: random points, dense near the impact,
+  //    joined into triangles (Delaunay) — no rings, no grid
+  const maxR = Math.hypot(Math.max(ix, W - ix), Math.max(iy, H - iy));
+  const pts = [[ix, iy]];
+  for (let i = 0; i < 90; i++) {
+    const a = Math.random() * Math.PI * 2, d = maxR * Math.pow(Math.random(), 1.9);
+    pts.push([ix + Math.cos(a) * d, iy + Math.sin(a) * d]);
+  }
+  const step = 220;
+  for (let x = 0; x <= W; x += step) pts.push([x, -2], [x, H + 2]);
+  for (let y = step; y < H; y += step) pts.push([-2, y], [W + 2, y]);
+  pts.push([W + 2, -2], [W + 2, H + 2], [-2, H + 2]);
+  const tris = delaunay(pts);
+  // real broken glass isn't all triangles: join about half of the neighbouring pairs into 4-sided pieces
+  const used = new Set(), polys = [];
+  tris.forEach((t, i) => {
+    if (used.has(i)) return;
+    used.add(i);
+    if (Math.random() < .55) {
+      for (let j = i + 1; j < tris.length; j++) {
+        if (used.has(j)) continue;
+        const shared = t.filter(v => tris[j].includes(v));
+        if (shared.length !== 2) continue;
+        const r1 = t.find(v => !shared.includes(v)), r2 = tris[j].find(v => !shared.includes(v));
+        used.add(j); polys.push([r1, shared[0], r2, shared[1]]);
+        return;
+      }
+    }
+    polys.push(t);
+  });
+  const shards = polys.map(poly => {
+    const cx = poly.reduce((s, v) => s + v[0], 0) / poly.length, cy = poly.reduce((s, v) => s + v[1], 0) / poly.length;
+    const dx = cx - ix, dy = cy - iy, dist = Math.hypot(dx, dy) || 1, near = 1 / (1 + dist / 90);
+    return {
+      poly, cx, cy,
+      // only a small kick away from the impact (strongest right at it); gravity does the rest
+      vx: dx / dist * (30 + 380 * near) * (.6 + Math.random() * .8),
+      vy: dy / dist * (30 + 380 * near) * (.6 + Math.random() * .8) - 40 * Math.random(),
+      vr: (Math.random() - .5) * 2.2,                 // gentle in-plane turn
+      flip: (Math.random() - .5) * 9,                 // 3D tumble speed (squash on one axis)
+      flipAxis: Math.random() * Math.PI,
+      // pieces near the impact fall first; the outer ones hang on a moment, then let go
+      delay: (dist / maxR) * .42 + Math.random() * .1,
+      g: 1500 + Math.random() * 700,
+    };
+  });
+  // the glass is just the screen picture (no white crack lines)
+  const glass = snap;
+
+  // every piece gets its own small pre-drawn image, so each frame only moves small pictures
+  function sprite(sh) {
+    if (sh.img) return;
+    const xs = sh.poly.map(v => v[0]), ys = sh.poly.map(v => v[1]);
+    const x0 = Math.floor(Math.min(...xs)) - 1, y0 = Math.floor(Math.min(...ys)) - 1;
+    const w = Math.ceil(Math.max(...xs)) + 1 - x0, h = Math.ceil(Math.max(...ys)) + 1 - y0;
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, w * dpr); c.height = Math.max(1, h * dpr);
+    const g = c.getContext("2d");
+    g.scale(dpr, dpr); g.translate(-x0, -y0);
+    g.beginPath(); g.moveTo(sh.poly[0][0], sh.poly[0][1]);
+    for (let i = 1; i < sh.poly.length; i++) g.lineTo(sh.poly[i][0], sh.poly[i][1]);
+    g.closePath();
+    g.save(); g.clip();
+    // copy only this piece's small patch of the glass, not the whole screen
+    g.drawImage(glass, x0 * dpr, y0 * dpr, w * dpr, h * dpr, x0, y0, w, h);
+    g.restore();
+    g.strokeStyle = "rgba(255,255,255,.05)"; g.lineWidth = .6; g.stroke();   // the thin bright edge of broken glass
+    sh.img = c; sh.x0 = x0; sh.y0 = y0; sh.w = w; sh.h = h;
+  }
+  // fall order: centre first, edges last
+  const order = shards.slice().sort((p, q) => p.delay - q.delay);
+  let built = 0;
+
+  // 3. draw: the glass holds for a moment, then the pieces fall
+  const cv = document.createElement("canvas");
+  cv.className = "glass-shatter"; cv.setAttribute("aria-hidden", "true");
+  cv.width = W * dpr; cv.height = H * dpr;
+  document.body.appendChild(cv);
+  const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
+  const t0 = performance.now(), CRACK = .1, LOOSEN = .07;
+  let uncovered = false;
+  function hold() { ctx.drawImage(glass, 0, 0, W, H); }
+  function frame(now) {
+    // the browser's frame clock can start a hair before t0: never let time go negative
+    const t = Math.max(0, (now - t0) / 1000);
+    ctx.clearRect(0, 0, W, H);
+    if (t < CRACK) {
+      hold();
+      // prepare the piece images a few at a time during the brief hold (no freeze later)
+      const target = Math.min(order.length, Math.ceil((t / CRACK) * order.length * .45));   // the rest are prepared as they start to fall
+      while (built < target) sprite(order[built++]);
+      return requestAnimationFrame(frame);
+    }
+    if (!uncovered) { uncovered = true; done(); }
+    const ft = t - CRACK;
+    // the glass that is still hanging, drawn in one go, with holes where pieces have left
+    ctx.drawImage(glass, 0, 0, W, H);
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillStyle = "#000";                       // any opaque colour: this cuts the holes
+    ctx.beginPath();
+    let moving = 0;
+    for (const sh of order) {
+      if (ft < sh.delay - LOOSEN) break;
+      moving++;
+      ctx.moveTo(sh.poly[0][0], sh.poly[0][1]);
+      for (let i = 1; i < sh.poly.length; i++) ctx.lineTo(sh.poly[i][0], sh.poly[i][1]);
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.globalCompositeOperation = "source-over";
+    // the pieces on the move
+    let alive = moving < order.length;
+    for (let k = 0; k < moving; k++) {
+      const sh = order[k];
+      sprite(sh);
+      const lt = ft - sh.delay;
+      let x, y, rot = 0, sy = 1;
+      if (lt < 0) {
+        // loosening: a tiny settle as the piece breaks free
+        const q = (lt + LOOSEN) / LOOSEN;
+        x = Math.sin(q * 9 + sh.cx) * .8; y = q * q * 1.6;
+      } else {
+        x = sh.vx * lt; y = 1.6 + sh.vy * lt + .5 * sh.g * lt * lt;    // small kick, then smooth gravity
+        rot = sh.vr * lt;
+        sy = Math.max(.06, Math.abs(Math.cos(sh.flip * lt)));        // tumbling in 3D
+        if (sh.cy + y - 220 > H || lt > 2.6) continue;
+      }
+      alive = true;
+      ctx.save();
+      ctx.globalAlpha = lt > 1.5 ? Math.max(0, 1 - (lt - 1.5) / .9) : 1;
+      ctx.translate(sh.cx + x, sh.cy + y);
+      if (rot || sy !== 1) { ctx.rotate(rot + sh.flipAxis); ctx.scale(1, sy); ctx.rotate(-sh.flipAxis); }
+      ctx.drawImage(sh.img, sh.x0 - sh.cx, sh.y0 - sh.cy, sh.w, sh.h);
+      ctx.restore();
+    }
+    if (alive) requestAnimationFrame(frame); else cv.remove();
+  }
+  requestAnimationFrame(frame);
+  // safety net: if animation frames never run (e.g. a background tab), still uncover the site
+  setTimeout(() => { if (!uncovered) { uncovered = true; done(); cv.remove(); } }, 3000);
+}
+
 /* ---------------- BOOT SEQUENCE ---------------- */
 function boot() {
   const el = $("#boot"), log = $("#boot-log");
@@ -262,30 +452,38 @@ function boot() {
     ['<span class="c-ok">Training complete!</span> accuracy 97.4% · 1 engineer ready for inference.', 380],
   ];
   let cancelled = false;
-  const finish = () => {
+  // ends the loading screen; e (optional) is the tap/click, so the glass breaks where it was hit
+  const finish = e => {
     if (cancelled) return;
     cancelled = true;
-    try { sessionStorage.setItem("booted", "1"); } catch (e) {}
-    el.classList.add("is-done");
-    document.body.classList.remove("is-booting");
+    try { sessionStorage.setItem("booted", "1"); } catch (err) {}
     if (typeof wave !== "undefined") wave.stop();
-    // the big finish: the neuron sphere bursts and re-forms, the name sweeps in
-    window.dispatchEvent(new Event("field:burst"));
-    document.body.classList.add("is-woken");
-    setTimeout(() => document.body.classList.remove("is-woken"), 2200);
-    setTimeout(() => el.remove(), 700);
-    resolveBoot();
+    const reveal = () => {
+      document.body.classList.remove("is-booting");
+      // the big finish: the neuron sphere bursts and re-forms, the name sweeps in
+      window.dispatchEvent(new Event("field:burst"));
+      document.body.classList.add("is-woken");
+      setTimeout(() => document.body.classList.remove("is-woken"), 2200);
+      resolveBoot();
+    };
+    if (prefersReduced) {
+      el.classList.add("is-done"); setTimeout(() => el.remove(), 700); reveal();
+      return;
+    }
+    const ix = e && e.clientX ? e.clientX : innerWidth / 2, iy = e && e.clientY ? e.clientY : innerHeight / 2;
+    // shatter the screen: the glass canvas covers it, so the real boot screen can go at once
+    glassShatter(el, ix, iy, () => { el.remove(); reveal(); });
   };
   let resolveBoot;
   const p = new Promise(r => (resolveBoot = r));
   let gated = false, gateStart = 0;
   const skipBtn = $("#boot-skip");
-  skipBtn.addEventListener("click", e => { e.stopPropagation(); finish(); });
+  skipBtn.addEventListener("click", e => { e.stopPropagation(); finish(e); });
   const onInput = e => {
     if (cancelled) return;
     if (gated) return startFromGate();
     if (performance.now() - gateStart < 900) return;   // the same tap/Enter that woke it up
-    finish();
+    finish(e);
   };
   el.addEventListener("click", onInput);
   window.addEventListener("keydown", function k(e) {
