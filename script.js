@@ -42,6 +42,12 @@ const CERTS = [
 // Add your projects here. state: "live" | "building"
 const PROJECTS = [
   {
+    name: "air-strings", state: "live",
+    desc: "Pinch and stretch your hands to draw virtual strings, then sweep a finger across them to play. Each pluck triggers a note and a burst of petals. You can also play with a mouse.",
+    stack: ["JavaScript", "MediaPipe", "Web Audio", "Canvas"],
+    live: "https://airrstring.netlify.app/", cta: "Play Air Strings",
+  },
+  {
     name: "portfolio-v2", state: "live",
     desc: "This site. A neural-network themed portfolio with a training boot sequence, an interactive network map, a working terminal and an animated GPU crew — zero frameworks.",
     stack: ["HTML", "CSS", "JavaScript", "Canvas", "Netlify"],
